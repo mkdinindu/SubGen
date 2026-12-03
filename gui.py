@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """GUI frontend for SubGen — subtitle generator with Whisper + Ollama."""
 
+import contextlib
+import importlib
 import os
 import queue
 import re
@@ -51,6 +53,33 @@ def language_code(value):
 
 def resource_path():
     return os.path.dirname(os.path.abspath(__file__))
+
+
+class _QueueWriter:
+    """Capture stdout/stderr from an in-process pipeline into the GUI log."""
+
+    def __init__(self, log_queue):
+        self.log_queue = log_queue
+        self.buffer = ""
+
+    def write(self, text):
+        self.buffer += text
+        while "\n" in self.buffer or "\r" in self.buffer:
+            positions = [p for p in (self.buffer.find("\n"),
+                                     self.buffer.find("\r")) if p != -1]
+            index = min(positions)
+            line, self.buffer = self.buffer[:index], self.buffer[index + 1:]
+            self._emit(line)
+
+    def _emit(self, line):
+        clean = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", line).strip()
+        if clean:
+            self.log_queue.put(("log", clean))
+
+    def flush(self):
+        if self.buffer:
+            self._emit(self.buffer)
+            self.buffer = ""
 
 
 class SubGenGUI:
@@ -489,39 +518,73 @@ class SubGenGUI:
         return args
 
     def run_thread(self, script, args):
-        script = os.path.join(resource_path(), script)
-        env = os.environ.copy()
-        env["PYTHONUNBUFFERED"] = "1"
-
         try:
-            self.proc = subprocess.Popen(
-                [sys.executable, script] + args,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                bufsize=1, universal_newlines=True, env=env
-            )
-
-            for line in self.proc.stdout:
-                line = line.rstrip("\n\r")
-                if not line:
-                    continue
-                clean = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", line)
-                clean = re.sub(r"\r", "", clean)
-                if clean:
-                    self.log_queue.put(("log", clean))
-
-            self.proc.wait()
-            if self.proc.returncode == 0:
-                self.log_queue.put(("status", "Done ✓"))
-                self.log_queue.put(("log", "Done ✓"))
+            if getattr(sys, "frozen", False):
+                self._run_frozen(script, args)
             else:
-                self.log_queue.put(("status", "Failed ✗"))
-                self.log_queue.put(("log", f"Process exited with code {self.proc.returncode}"))
+                self._run_subprocess(script, args)
         except Exception as e:
             self.log_queue.put(("log", f"Error: {e}"))
             self.log_queue.put(("status", "Failed ✗"))
         finally:
             self.proc = None
             self.log_queue.put(("finish", None))
+
+    def _run_subprocess(self, script, args):
+        script = os.path.join(resource_path(), script)
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+
+        self.proc = subprocess.Popen(
+            [sys.executable, script] + args,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            bufsize=1, universal_newlines=True, env=env
+        )
+
+        for line in self.proc.stdout:
+            line = line.rstrip("\n\r")
+            clean = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", line)
+            clean = re.sub(r"\r", "", clean)
+            if clean:
+                self.log_queue.put(("log", clean))
+
+        self.proc.wait()
+        if self.proc.returncode == 0:
+            self.log_queue.put(("status", "Done ✓"))
+            self.log_queue.put(("log", "Done ✓"))
+        else:
+            self.log_queue.put(("status", "Failed ✗"))
+            self.log_queue.put(("log", f"Process exited with code {self.proc.returncode}"))
+
+    def _run_frozen(self, script, args):
+        """Run the pipeline in-process: sys.executable is the exe, not Python."""
+        module_name = os.path.splitext(os.path.basename(script))[0]
+        old_argv = sys.argv
+        writer = _QueueWriter(self.log_queue)
+        code = 0
+        try:
+            module = importlib.import_module(module_name)
+            sys.argv = [script] + list(args)
+            with contextlib.redirect_stdout(writer), contextlib.redirect_stderr(writer):
+                try:
+                    module.main()
+                except SystemExit as exc:
+                    code = exc.code if isinstance(exc.code, int) else (
+                        0 if exc.code is None else 1
+                    )
+        except Exception as exc:
+            self.log_queue.put(("log", f"Error: {exc}"))
+            code = 1
+        finally:
+            sys.argv = old_argv
+            writer.flush()
+
+        if code == 0:
+            self.log_queue.put(("status", "Done ✓"))
+            self.log_queue.put(("log", "Done ✓"))
+        else:
+            self.log_queue.put(("status", "Failed ✗"))
+            self.log_queue.put(("log", f"Process exited with code {code}"))
 
     def run(self):
         input_path = self.input_path.get().strip()

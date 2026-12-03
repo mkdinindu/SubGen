@@ -31,6 +31,8 @@ SubGen extracts the audio, transcribes it with word-level timestamps, splits the
 | `ollama_client.py` | Shared batched Ollama HTTP translation client (JSON output, retries, timeouts) |
 | `requirements.txt` | Python dependencies for the CLI and GUI                                        |
 | `tests/`           | Unit tests for chunking, SRT output, and the Ollama client                     |
+| `SubGen.spec`      | PyInstaller configuration for the Windows executable build                     |
+| `build_exe.ps1`    | One-command Windows build script                                               |
 
 ## Requirements
 
@@ -82,7 +84,7 @@ SubGen connects to `http://127.0.0.1:11434` by default. Set `OLLAMA_HOST` (or pa
 
 ## Installation on Windows
 
-Open **PowerShell** (Windows Terminal or `powershell.exe`) in the project folder and run the steps below. There is no separate installer — SubGen runs from this source checkout.
+Open **PowerShell** (Windows Terminal or `powershell.exe`) in the project folder and run the steps below to use SubGen from source. If you prefer a GUI executable, see [Building a Windows executable](#building-a-windows-executable) — it produces a portable `SubGen.exe` folder, not an installer.
 
 **1. Install Python 3.9+**
 
@@ -310,6 +312,36 @@ translation or clicking **Refresh** lists the available models from
 Batch size, timeout, and retries are also shared by both modes. The pipeline
 output is streamed to the log panel, and the interface uses a consistent rounded
 theme when `sv-ttk` is installed (it is included in `requirements.txt`).
+
+### Building a Windows executable
+
+A Windows build is produced with [PyInstaller](https://pyinstaller.org/) using the
+included `SubGen.spec`. From the repository root:
+
+```powershell
+.\build_exe.ps1
+```
+
+This installs PyInstaller if needed and writes `dist\SubGen\SubGen.exe` plus its
+supporting files.
+
+#### Running and sharing the build
+
+Run `dist\SubGen\SubGen.exe` directly. Keep the whole `dist\SubGen` folder together
+— it is a onedir bundle, not a self-contained single file. To share it, zip the
+folder:
+
+```powershell
+Compress-Archive -Path dist\SubGen\* -DestinationPath SubGen-windows-x64.zip
+```
+
+The person receiving it should extract the archive and run `SubGen.exe` from the
+extracted folder. It is a portable build, so no Python installation is needed.
+
+The executable still requires **ffmpeg/ffprobe** on `PATH` and, for translation,
+a running **Ollama** server with a pulled model. Whisper models are downloaded on
+first transcription. Expect a large output folder (roughly 1 GB) because PyTorch
+and Whisper are bundled. Builds for macOS/Linux must be made on those systems.
 
 ### Standalone translation
 
